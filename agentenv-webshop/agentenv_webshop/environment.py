@@ -2,7 +2,8 @@
 WebshopEnvServer
 """
 
-from typing import Optional
+import os
+from typing import Optional, Tuple
 
 import gym
 from web_agent_site.envs import WebAgentTextEnv
@@ -34,10 +35,26 @@ class WebshopEnvServer:
                 self.now = 0
             return self.ls[self.now]
 
+        dataset = os.environ.get("WEBSHOP_DATASET", "small").strip().lower()
+        num_products_env = os.environ.get("WEBSHOP_NUM_PRODUCTS")
+        if num_products_env is not None:
+            raw = num_products_env.strip().lower()
+            if raw in {"none", "all", "full"}:
+                num_products = None
+            else:
+                num_products = int(raw)
+        else:
+            # For WebShop, `num_products` selects which Lucene index is used:
+            # - 1000  -> search_engine/indexes_1k
+            # - None  -> search_engine/indexes (full)
+            num_products = None if dataset in {"all", "full"} else 1000
+
+        print(f"WEBSHOP_DATASET={dataset} WEBSHOP_NUM_PRODUCTS={num_products}")
+
         self.env[idx] = gym.make(
             "WebAgentTextEnv-v0",
             observation_mode="text",
-            num_products=1000,
+            num_products=num_products,
         )
         self.env[idx].reset()
         self._max_id += 1
@@ -60,6 +77,21 @@ class WebshopEnvServer:
             tensor()
         """
         return self.env[env_idx].get_image()
+
+    def get_image_url(self, env_idx) -> Optional[str]:
+        """Return current product image URL if present in the HTML."""
+        state = self.env[env_idx].state
+        html = state.get("html") if isinstance(state, dict) else None
+        if not isinstance(html, str) or not html:
+            return None
+        return _extract_product_image_url(html)
+
+    def get_image_bytes(self, env_idx) -> Optional[Tuple[bytes, str, str]]:
+        """Download and return (bytes, content_type, url) for current product image."""
+        url = self.get_image_url(env_idx)
+        if not url:
+            return None
+        return _download_image(url)
 
     def get_instruction_text(self, env_idx):
         """
@@ -94,7 +126,7 @@ class WebshopEnvServer:
 
     def reset(self, env_idx, session_id: Optional[int]):
         return self.env[env_idx].reset(session=session_id)
-    
+
     def __del__(self):
         for idx in self.ls:
             self.env[idx].close
@@ -102,3 +134,48 @@ class WebshopEnvServer:
 
 
 webshop_env_server = WebshopEnvServer()
+
+
+def _extract_product_image_url(html: str) -> Optional[str]:
+    """Extract product image URL from HTML.
+
+    WebShop templates set the main image element as: id="product-image" src="<url>".
+    We parse via regex to avoid adding a bs4 dependency to the FastAPI server.
+    """
+    import re
+
+    # Match: <img ... id="product-image" ... src="...">
+    # (order can vary, so search in a small window around the id attribute)
+    m = re.search(r"""id\s*=\s*["']product-image["'][^>]{0,800}""", html, flags=re.IGNORECASE)
+    if not m:
+        return None
+    chunk = m.group(0)
+    src = re.search(r"""src\s*=\s*["']([^"']+)["']""", chunk, flags=re.IGNORECASE)
+    if not src:
+        return None
+    return src.group(1)
+
+
+def _download_image(url: str) -> Tuple[bytes, str, str]:
+    """Download image bytes with a conservative timeout/size cap."""
+    import mimetypes
+    from urllib.request import Request, urlopen
+
+    req = Request(
+        url,
+        headers={
+            # Avoid some CDNs returning 403 without a UA.
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
+        },
+    )
+    # 10MB cap (defensive); adjust if needed.
+    max_bytes = 10 * 1024 * 1024
+    with urlopen(req, timeout=15) as resp:
+        content_type = resp.headers.get("Content-Type") or ""
+        data = resp.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError(f"image too large (> {max_bytes} bytes)")
+    if not content_type:
+        guessed, _ = mimetypes.guess_type(url)
+        content_type = guessed or "application/octet-stream"
+    return data, content_type, url

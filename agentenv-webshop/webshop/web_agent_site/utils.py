@@ -1,16 +1,21 @@
 import bisect
 import hashlib
 import logging
+import os
 import random
-from os.path import dirname, abspath, join
+from os.path import abspath, dirname, join
 
 BASE_DIR = dirname(abspath(__file__))
 DEBUG_PROD_SIZE = None  # set to `None` to disable
 
-DEFAULT_ATTR_PATH = join(BASE_DIR, '../data/items_ins_v2_1000.json')
-DEFAULT_FILE_PATH = join(BASE_DIR, '../data/items_shuffle_1000.json')
-# DEFAULT_ATTR_PATH = join(BASE_DIR, '../data/items_ins_v2.json')
-# DEFAULT_FILE_PATH = join(BASE_DIR, '../data/items_shuffle.json')
+_DATASET = os.environ.get("WEBSHOP_DATASET", "small").strip().lower()
+if _DATASET in {"all", "full"}:
+    DEFAULT_ATTR_PATH = join(BASE_DIR, "../data/items_ins_v2.json")
+    DEFAULT_FILE_PATH = join(BASE_DIR, "../data/items_shuffle.json")
+else:
+    # Default: small/vendored dataset (1000 products).
+    DEFAULT_ATTR_PATH = join(BASE_DIR, "../data/items_ins_v2_1000.json")
+    DEFAULT_FILE_PATH = join(BASE_DIR, "../data/items_shuffle_1000.json")
 DEFAULT_REVIEW_PATH = join(BASE_DIR, '../data/reviews.json')
 
 FEAT_CONV = join(BASE_DIR, '../data/feat_conv.pt')

@@ -6,7 +6,7 @@ import logging
 import time
 from typing import List, Tuple
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 
 from .environment import webshop_env_server
 from .model import *
@@ -53,9 +53,7 @@ def step(step_query: StepQuery):
     print("/step")
     print(step_query.env_idx)
     print(step_query.action)
-    state, reward, done, info = webshop_env_server.step(
-        step_query.env_idx, step_query.action
-    )
+    state, reward, done, info = webshop_env_server.step(step_query.env_idx, step_query.action)
     print(step_query.env_idx)
     print(state)
     return StepResponse(state=state, reward=reward, done=done, info=info)
@@ -66,9 +64,7 @@ def get_available_actions(env_idx: int):
     res = webshop_env_server.get_available_actions(env_idx)
     has_search_bar = res["has_search_bar"]
     clickables = res["clickables"]
-    return AvailableActionsResponse(
-        has_search_bar=has_search_bar, clickables=clickables
-    )
+    return AvailableActionsResponse(has_search_bar=has_search_bar, clickables=clickables)
 
 
 @app.get("/instruction_text", response_model=str)
@@ -95,6 +91,32 @@ def get_state(env_idx: int):
     print(env_idx)
     print(instruction_text)
     return StateResponse(url=url, html=html, instruction_text=instruction_text)
+
+
+@app.get("/image_url", response_model=ImageUrlResponse)
+def get_image_url(env_idx: int):
+    """Return the current product image URL if available."""
+    url = webshop_env_server.get_image_url(env_idx)
+    return ImageUrlResponse(url=url)
+
+
+@app.get("/image")
+def get_image(env_idx: int):
+    """Return the current product image bytes (proxied) if available.
+
+    Note: this requires outbound network access from the container if the image URL
+    points to an external host (common for WebShop product images).
+    """
+    try:
+        result = webshop_env_server.get_image_bytes(env_idx)
+        if result is None:
+            raise HTTPException(status_code=404, detail="No product image found for current state")
+        data, content_type, _url = result
+        return Response(content=data, media_type=content_type)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Failed to fetch product image: {e!s}") from e
 
 
 @app.post("/reset", response_model=Tuple[str, None])
